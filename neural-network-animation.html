@@ -1,0 +1,1352 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Neural Transmission — An Anatomy of a Forward Pass</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,300;9..144,400;9..144,500;9..144,700&family=JetBrains+Mono:wght@300;400;500&family=DM+Sans:wght@300;400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#0a0a0f;
+  --bg-elev:#11131a;
+  --bg-elev-2:#171924;
+  --border:#23252f;
+  --border-bright:#363946;
+  --text:#f0ece4;
+  --text-mid:#9a9aa0;
+  --text-low:#4f5159;
+  --pos:#6ee7c5;        /* positive activation / weight */
+  --neg:#f97354;        /* negative activation / weight */
+  --class-a:#f4c25b;    /* class A — "same-sign" quadrants */
+  --class-b:#7aa7ff;    /* class B — "different-sign" quadrants */
+  --hot:#ff8a5b;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:var(--bg);color:var(--text);font-family:'DM Sans',sans-serif;font-weight:300;line-height:1.55;overflow-x:hidden}
+body{
+  background-image:
+    radial-gradient(circle at 20% 0%, rgba(110,231,197,0.04), transparent 40%),
+    radial-gradient(circle at 80% 30%, rgba(249,115,84,0.04), transparent 45%),
+    linear-gradient(180deg,#0a0a0f 0%, #0a0a0f 100%);
+}
+::selection{background:var(--pos);color:#0a0a0f}
+
+/* —— typography helpers —— */
+.serif{font-family:'Fraunces',serif;font-weight:300;letter-spacing:-0.01em;font-variation-settings:'opsz' 144}
+.mono{font-family:'JetBrains Mono',monospace;font-weight:400;letter-spacing:-0.01em}
+.eyebrow{font-family:'JetBrains Mono',monospace;font-size:11px;letter-spacing:0.2em;text-transform:uppercase;color:var(--text-mid)}
+.divider{display:flex;align-items:center;gap:14px;color:var(--text-mid);font-family:'JetBrains Mono',monospace;font-size:11px;letter-spacing:0.2em;text-transform:uppercase}
+.divider::before,.divider::after{content:'';flex:1;height:1px;background:linear-gradient(90deg,transparent,var(--border),transparent)}
+
+/* —— layout —— */
+.wrap{max-width:1320px;margin:0 auto;padding:0 32px}
+
+/* —— top bar —— */
+.topbar{display:flex;justify-content:space-between;align-items:center;padding:24px 32px;border-bottom:1px solid var(--border);position:sticky;top:0;backdrop-filter:blur(20px);background:rgba(10,10,15,0.7);z-index:50}
+.mark{display:flex;align-items:center;gap:10px;font-family:'JetBrains Mono',monospace;font-size:11px;letter-spacing:0.2em;text-transform:uppercase;color:var(--text-mid)}
+.mark .glyph{width:14px;height:14px;border:1px solid var(--pos);border-radius:50%;position:relative}
+.mark .glyph::before,.mark .glyph::after{content:'';position:absolute;background:var(--pos)}
+.mark .glyph::before{width:2px;height:2px;border-radius:50%;left:5px;top:5px}
+.mark .glyph::after{width:1px;height:14px;left:6.5px;top:-1px;transform:rotate(45deg);transform-origin:center}
+.topbar-right{display:flex;gap:32px;font-family:'JetBrains Mono',monospace;font-size:11px;letter-spacing:0.15em;text-transform:uppercase;color:var(--text-mid)}
+.topbar-right span:last-child{color:var(--text)}
+
+/* —— hero —— */
+.hero{padding:80px 0 60px;position:relative}
+.hero-grid{display:grid;grid-template-columns:1fr 1fr;gap:80px;align-items:end}
+.hero h1{font-family:'Fraunces',serif;font-weight:300;font-size:clamp(56px,9vw,128px);line-height:0.92;letter-spacing:-0.04em;font-variation-settings:'opsz' 144}
+.hero h1 em{font-style:italic;color:var(--pos);font-weight:300}
+.hero-sub{margin-top:32px;font-size:18px;line-height:1.6;color:var(--text-mid);max-width:46ch}
+.hero-sub strong{color:var(--text);font-weight:400}
+.hero-meta{display:flex;flex-direction:column;gap:18px;padding-bottom:8px}
+.hero-meta-row{display:grid;grid-template-columns:120px 1fr;gap:16px;padding-bottom:14px;border-bottom:1px solid var(--border);font-family:'JetBrains Mono',monospace;font-size:12px}
+.hero-meta-row .k{color:var(--text-mid);text-transform:uppercase;letter-spacing:0.15em;font-size:10px;padding-top:2px}
+.hero-meta-row .v{color:var(--text)}
+
+/* —— main viz region —— */
+.viz{margin-top:80px;border-top:1px solid var(--border);padding-top:48px}
+.viz-header{display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:32px}
+.viz-header h2{font-family:'Fraunces',serif;font-weight:300;font-size:42px;letter-spacing:-0.02em;font-variation-settings:'opsz' 144}
+.viz-header h2 em{font-style:italic;color:var(--class-a)}
+
+.stage{display:grid;grid-template-columns:280px 1fr 320px;gap:24px;align-items:stretch}
+
+/* —— panel base —— */
+.panel{background:var(--bg-elev);border:1px solid var(--border);border-radius:2px;padding:20px;position:relative}
+.panel-label{font-family:'JetBrains Mono',monospace;font-size:10px;letter-spacing:0.2em;text-transform:uppercase;color:var(--text-mid);margin-bottom:16px;display:flex;justify-content:space-between;align-items:center}
+.panel-label .pill{padding:3px 8px;background:var(--bg-elev-2);border:1px solid var(--border);font-size:9px;color:var(--text-mid)}
+
+/* —— input panel —— */
+.input-panel{display:flex;flex-direction:column}
+.input-panel h3{font-family:'Fraunces',serif;font-weight:300;font-size:22px;letter-spacing:-0.01em;margin-bottom:6px}
+.input-panel p{font-size:13px;color:var(--text-mid);margin-bottom:16px;line-height:1.5}
+.input-canvas-wrap{position:relative;aspect-ratio:1;background:#08080d;border:1px solid var(--border);cursor:crosshair;flex-shrink:0}
+#inputCanvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.input-coords{margin-top:14px;display:flex;justify-content:space-between;font-family:'JetBrains Mono',monospace;font-size:11px;color:var(--text-mid)}
+.input-coords .val{color:var(--text)}
+.legend{margin-top:14px;padding-top:14px;border-top:1px solid var(--border);font-family:'JetBrains Mono',monospace;font-size:10px;letter-spacing:0.05em;display:flex;flex-direction:column;gap:6px;color:var(--text-mid)}
+.legend-item{display:flex;align-items:center;gap:8px}
+.legend-swatch{width:10px;height:10px;border-radius:1px}
+
+/* —— network panel (centerpiece) —— */
+.network-panel{background:var(--bg-elev);border:1px solid var(--border);border-radius:2px;padding:24px;display:flex;flex-direction:column;min-height:560px}
+.network-header{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:20px}
+.network-title{font-family:'Fraunces',serif;font-weight:300;font-size:24px;letter-spacing:-0.01em}
+.network-title em{font-style:italic;color:var(--pos)}
+.network-status{font-family:'JetBrains Mono',monospace;font-size:11px;color:var(--text-mid);text-align:right}
+.network-status .now{color:var(--pos);display:block;font-size:13px}
+.network-svg-wrap{flex:1;position:relative;min-height:380px}
+#networkSvg{width:100%;height:100%;position:absolute;inset:0}
+
+.layer-labels{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:16px;padding-top:16px;border-top:1px solid var(--border)}
+.layer-label{font-family:'JetBrains Mono',monospace;font-size:10px;letter-spacing:0.15em;text-transform:uppercase;color:var(--text-mid);text-align:center;padding:6px;border:1px solid transparent;transition:all 0.3s}
+.layer-label.active{color:var(--pos);border-color:var(--pos);background:rgba(110,231,197,0.06)}
+.layer-label small{display:block;color:var(--text-low);font-size:9px;margin-top:3px;letter-spacing:0.1em}
+
+/* —— math panel —— */
+.math-panel{display:flex;flex-direction:column}
+.math-panel h3{font-family:'Fraunces',serif;font-weight:300;font-size:20px;margin-bottom:4px}
+.math-panel .sub{font-size:12px;color:var(--text-mid);margin-bottom:18px}
+.math-step{padding:14px 0;border-top:1px solid var(--border);font-family:'JetBrains Mono',monospace;font-size:11px;opacity:0.35;transition:opacity 0.4s}
+.math-step.active{opacity:1}
+.math-step-label{color:var(--text-mid);text-transform:uppercase;letter-spacing:0.15em;font-size:9px;margin-bottom:8px;display:flex;justify-content:space-between}
+.math-step-label .neuron-tag{color:var(--pos)}
+.math-step .formula{color:var(--text);font-size:12px;line-height:1.7;word-break:break-all}
+.math-step .formula .op{color:var(--text-mid)}
+.math-step .formula .pos-val{color:var(--pos)}
+.math-step .formula .neg-val{color:var(--neg)}
+.math-step .result{color:var(--text);margin-top:8px;display:flex;justify-content:space-between;padding:6px 10px;background:var(--bg-elev-2);border-left:2px solid var(--pos)}
+.math-step .result.neg{border-color:var(--neg)}
+.math-step .result span:first-child{color:var(--text-mid)}
+
+.output-display{margin-top:auto;padding-top:24px;border-top:1px solid var(--border)}
+.output-bars{display:flex;flex-direction:column;gap:10px;margin-top:14px}
+.output-bar{display:flex;align-items:center;gap:12px;font-family:'JetBrains Mono',monospace;font-size:11px}
+.output-bar .lbl{width:90px;color:var(--text-mid);font-size:10px;letter-spacing:0.1em;text-transform:uppercase}
+.output-bar .track{flex:1;height:6px;background:var(--bg-elev-2);position:relative;overflow:hidden}
+.output-bar .fill{position:absolute;left:0;top:0;bottom:0;background:var(--class-a);transition:width 0.6s cubic-bezier(0.4,0,0.2,1)}
+.output-bar.b .fill{background:var(--class-b)}
+.output-bar .pct{width:42px;text-align:right;color:var(--text)}
+
+/* —— controls —— */
+.controls{margin-top:24px;background:var(--bg-elev);border:1px solid var(--border);padding:16px 24px;display:flex;align-items:center;gap:24px;flex-wrap:wrap}
+.btn{background:transparent;border:1px solid var(--border-bright);color:var(--text);padding:10px 18px;font-family:'JetBrains Mono',monospace;font-size:11px;letter-spacing:0.15em;text-transform:uppercase;cursor:pointer;transition:all 0.2s;display:flex;align-items:center;gap:8px}
+.btn:hover{border-color:var(--pos);color:var(--pos)}
+.btn.primary{background:var(--pos);color:#0a0a0f;border-color:var(--pos);font-weight:500}
+.btn.primary:hover{background:transparent;color:var(--pos)}
+.btn:disabled{opacity:0.3;cursor:not-allowed}
+.btn svg{width:10px;height:10px}
+.speed{display:flex;align-items:center;gap:12px;margin-left:auto;font-family:'JetBrains Mono',monospace;font-size:10px;color:var(--text-mid);letter-spacing:0.15em;text-transform:uppercase}
+.speed input[type=range]{width:120px;accent-color:var(--pos)}
+.preset-row{display:flex;gap:8px}
+.preset{padding:8px 12px;background:var(--bg-elev-2);border:1px solid var(--border);color:var(--text-mid);font-family:'JetBrains Mono',monospace;font-size:10px;letter-spacing:0.1em;cursor:pointer;text-transform:uppercase}
+.preset:hover{border-color:var(--pos);color:var(--text)}
+
+/* —— neuron zoom section —— */
+.zoom{margin-top:120px;padding:80px 0;border-top:1px solid var(--border)}
+.zoom-grid{display:grid;grid-template-columns:1fr 1.2fr;gap:80px;align-items:center}
+.zoom-text h2{font-family:'Fraunces',serif;font-weight:300;font-size:56px;line-height:0.95;letter-spacing:-0.03em;margin-bottom:24px;font-variation-settings:'opsz' 144}
+.zoom-text h2 em{font-style:italic;color:var(--neg)}
+.zoom-text p{font-size:16px;line-height:1.7;color:var(--text-mid);margin-bottom:18px;max-width:48ch}
+.zoom-text p strong{color:var(--text);font-weight:400}
+.formula-card{margin-top:32px;padding:24px;background:var(--bg-elev);border:1px solid var(--border);font-family:'JetBrains Mono',monospace}
+.formula-card .formula-line{font-size:14px;color:var(--text);margin-bottom:8px}
+.formula-card .formula-line:last-child{margin-bottom:0}
+.formula-card .formula-line .annot{color:var(--text-low);font-size:10px;margin-left:12px}
+
+.zoom-viz{aspect-ratio:1.1;background:var(--bg-elev);border:1px solid var(--border);position:relative;overflow:hidden}
+#zoomSvg{width:100%;height:100%}
+
+/* —— closing —— */
+.closing{padding:120px 0 80px;text-align:center}
+.closing .eyebrow{display:block;margin-bottom:20px}
+.closing h2{font-family:'Fraunces',serif;font-weight:300;font-size:48px;line-height:1.1;letter-spacing:-0.02em;max-width:24ch;margin:0 auto 24px;font-variation-settings:'opsz' 144}
+.closing h2 em{font-style:italic;color:var(--pos)}
+.closing p{color:var(--text-mid);max-width:52ch;margin:0 auto;font-size:15px;line-height:1.7}
+
+.foot{border-top:1px solid var(--border);padding:32px;display:flex;justify-content:space-between;font-family:'JetBrains Mono',monospace;font-size:10px;letter-spacing:0.2em;text-transform:uppercase;color:var(--text-low)}
+
+/* —— network SVG styling —— */
+.edge{fill:none;stroke-linecap:round;transition:opacity 0.3s}
+.edge.dim{opacity:0.12}
+.signal{fill:none;stroke-linecap:round}
+.neuron-circle{transition:fill 0.3s, stroke 0.3s}
+.neuron-label{font-family:'JetBrains Mono',monospace;font-size:9px;fill:var(--text-mid);text-anchor:middle;dominant-baseline:middle;pointer-events:none}
+.neuron-value{font-family:'JetBrains Mono',monospace;font-size:8px;fill:var(--text);text-anchor:middle;dominant-baseline:middle;pointer-events:none;opacity:0;transition:opacity 0.3s}
+.neuron-value.show{opacity:1}
+.layer-divider{stroke:var(--border);stroke-dasharray:2 4;stroke-width:1}
+.layer-name{font-family:'JetBrains Mono',monospace;font-size:9px;fill:var(--text-low);text-anchor:middle;letter-spacing:0.15em;text-transform:uppercase}
+
+@keyframes pulse-pos{0%,100%{filter:drop-shadow(0 0 0 transparent)}50%{filter:drop-shadow(0 0 8px rgba(110,231,197,0.6))}}
+@keyframes pulse-neg{0%,100%{filter:drop-shadow(0 0 0 transparent)}50%{filter:drop-shadow(0 0 8px rgba(249,115,84,0.6))}}
+
+/* —— ambient idle breathing on neurons —— */
+@keyframes breathe{
+  0%,100%{opacity:0.55;transform:scale(1)}
+  50%{opacity:1;transform:scale(1.08)}
+}
+.neuron-circle.idle{transform-origin:center;transform-box:fill-box;animation:breathe 4s ease-in-out infinite}
+.neuron-circle.idle:nth-of-type(2n){animation-delay:-1.3s}
+.neuron-circle.idle:nth-of-type(3n){animation-delay:-2.7s}
+
+/* —— particle burst —— */
+@keyframes burst-out{
+  0%{opacity:1;transform:scale(0.4)}
+  100%{opacity:0;transform:scale(2.4)}
+}
+.burst-particle{transform-origin:center;transform-box:fill-box;animation:burst-out 700ms cubic-bezier(0.2,0.8,0.3,1) forwards;pointer-events:none}
+
+/* —— signal trail —— */
+@keyframes fade-trail{
+  0%{opacity:0.9}
+  100%{opacity:0}
+}
+.signal-trail{animation:fade-trail 500ms ease-out forwards;pointer-events:none}
+
+/* —— hero ambient background —— */
+.hero{overflow:hidden}
+.hero-bg{position:absolute;inset:0;pointer-events:none;z-index:0;opacity:0.5}
+.hero-bg svg{width:100%;height:100%;display:block}
+.hero-bg .drift-line{stroke:var(--pos);stroke-width:0.5;fill:none;opacity:0.18}
+.hero-bg .drift-dot{fill:var(--pos);opacity:0.4}
+.hero-grid{position:relative;z-index:1}
+@keyframes drift-1{0%{transform:translate(0,0)}50%{transform:translate(20px,-30px)}100%{transform:translate(0,0)}}
+@keyframes drift-2{0%{transform:translate(0,0)}50%{transform:translate(-25px,15px)}100%{transform:translate(0,0)}}
+@keyframes drift-3{0%{transform:translate(0,0)}50%{transform:translate(15px,25px)}100%{transform:translate(0,0)}}
+@keyframes pulse-dot{0%,100%{opacity:0.2;r:1.5}50%{opacity:0.7;r:2.5}}
+
+/* —— page load reveals —— */
+@keyframes rise-in{from{opacity:0;transform:translateY(28px)}to{opacity:1;transform:translateY(0)}}
+@keyframes fade-in{from{opacity:0}to{opacity:1}}
+.hero h1{animation:rise-in 1s cubic-bezier(0.2,0.7,0.2,1) both}
+.hero-sub{animation:rise-in 1s cubic-bezier(0.2,0.7,0.2,1) 0.15s both}
+.hero-meta-row{animation:rise-in 0.8s cubic-bezier(0.2,0.7,0.2,1) both}
+.hero-meta-row:nth-child(1){animation-delay:0.3s}
+.hero-meta-row:nth-child(2){animation-delay:0.4s}
+.hero-meta-row:nth-child(3){animation-delay:0.5s}
+.hero-meta-row:nth-child(4){animation-delay:0.6s}
+.hero-meta-row:nth-child(5){animation-delay:0.7s}
+
+/* —— scroll reveal —— */
+.reveal{opacity:0;transform:translateY(40px);transition:opacity 1s cubic-bezier(0.2,0.7,0.2,1),transform 1s cubic-bezier(0.2,0.7,0.2,1)}
+.reveal.in{opacity:1;transform:translateY(0)}
+
+/* —— output bar count-up shimmer —— */
+@keyframes shimmer{
+  0%{background-position:-200% 0}
+  100%{background-position:200% 0}
+}
+.output-bar .fill{background-image:linear-gradient(90deg,transparent 0%,rgba(255,255,255,0.25) 50%,transparent 100%),linear-gradient(var(--cls,var(--class-a)),var(--cls,var(--class-a)));background-size:200% 100%,100% 100%;animation:shimmer 2.4s linear infinite}
+.output-bar.a .fill{--cls:var(--class-a)}
+.output-bar.b .fill{--cls:var(--class-b)}
+
+/* —— network panel ambient grain —— */
+.network-svg-wrap::before{
+  content:'';position:absolute;inset:0;pointer-events:none;z-index:0;
+  background-image:radial-gradient(circle at 30% 40%,rgba(110,231,197,0.05),transparent 40%),radial-gradient(circle at 70% 60%,rgba(249,115,84,0.04),transparent 40%);
+  animation:fade-in 2s ease-in both;
+}
+#networkSvg{position:relative;z-index:1}
+
+/* —— phase label fade —— */
+.network-status .now{transition:opacity 0.3s}
+
+@media(max-width:1100px){
+  .stage{grid-template-columns:1fr;gap:20px}
+  .hero-grid{grid-template-columns:1fr;gap:40px}
+  .zoom-grid{grid-template-columns:1fr;gap:40px}
+  .controls{justify-content:flex-start}
+  .speed{margin-left:0}
+}
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="mark">
+    <span class="glyph"></span>
+    <span>Neural Transmission</span>
+  </div>
+  <div class="topbar-right">
+    <span>FIELD GUIDE №.04</span>
+    <span>A FORWARD PASS, LIVE</span>
+  </div>
+</header>
+
+<div class="wrap">
+
+<!-- HERO -->
+<section class="hero">
+  <div class="hero-bg">
+    <svg viewBox="0 0 1200 600" preserveAspectRatio="xMidYMid slice">
+      <g style="animation:drift-1 14s ease-in-out infinite">
+        <circle class="drift-dot" cx="120" cy="80" r="2"><animate attributeName="r" values="1.5;2.8;1.5" dur="3.2s" repeatCount="indefinite"/></circle>
+        <circle class="drift-dot" cx="280" cy="180" r="1.8"><animate attributeName="r" values="1.2;2.4;1.2" dur="4.1s" repeatCount="indefinite"/></circle>
+        <circle class="drift-dot" cx="180" cy="420" r="2.2"><animate attributeName="r" values="1.5;3;1.5" dur="3.8s" repeatCount="indefinite"/></circle>
+        <line class="drift-line" x1="120" y1="80" x2="280" y2="180"/>
+        <line class="drift-line" x1="280" y1="180" x2="180" y2="420"/>
+      </g>
+      <g style="animation:drift-2 18s ease-in-out infinite;animation-delay:-3s">
+        <circle class="drift-dot" cx="560" cy="120" r="2"><animate attributeName="r" values="1.5;2.5;1.5" dur="3.5s" repeatCount="indefinite"/></circle>
+        <circle class="drift-dot" cx="720" cy="320" r="2.4"><animate attributeName="r" values="1.7;3;1.7" dur="4.4s" repeatCount="indefinite"/></circle>
+        <circle class="drift-dot" cx="640" cy="480" r="1.8"><animate attributeName="r" values="1.2;2.4;1.2" dur="3.7s" repeatCount="indefinite"/></circle>
+        <line class="drift-line" x1="560" y1="120" x2="720" y2="320"/>
+        <line class="drift-line" x1="720" y1="320" x2="640" y2="480"/>
+        <line class="drift-line" x1="560" y1="120" x2="640" y2="480"/>
+      </g>
+      <g style="animation:drift-3 16s ease-in-out infinite;animation-delay:-5s">
+        <circle class="drift-dot" cx="980" cy="100" r="2.2"><animate attributeName="r" values="1.4;2.7;1.4" dur="4s" repeatCount="indefinite"/></circle>
+        <circle class="drift-dot" cx="1080" cy="280" r="1.8"><animate attributeName="r" values="1.2;2.4;1.2" dur="3.3s" repeatCount="indefinite"/></circle>
+        <circle class="drift-dot" cx="920" cy="440" r="2"><animate attributeName="r" values="1.5;2.8;1.5" dur="4.6s" repeatCount="indefinite"/></circle>
+        <line class="drift-line" x1="980" y1="100" x2="1080" y2="280"/>
+        <line class="drift-line" x1="1080" y1="280" x2="920" y2="440"/>
+      </g>
+    </svg>
+  </div>
+  <div class="hero-grid">
+    <div>
+      <div class="eyebrow" style="margin-bottom:24px">An interactive anatomy</div>
+      <h1 class="serif">How a network <em>thinks</em>, one signal at a time.</h1>
+    </div>
+    <div class="hero-meta">
+      <p class="hero-sub">A neural network is just <strong>weighted arithmetic</strong> arranged in layers. Click anywhere in the input space below — every neuron will fire, every signal will travel, and every number will compute in front of you.</p>
+      <div class="hero-meta-row"><span class="k">Architecture</span><span class="v">2 → 4 → 4 → 2 (fully connected)</span></div>
+      <div class="hero-meta-row"><span class="k">Activation</span><span class="v">tanh on hidden, softmax on output</span></div>
+      <div class="hero-meta-row"><span class="k">Task</span><span class="v">Binary classification (XOR pattern)</span></div>
+      <div class="hero-meta-row"><span class="k">Parameters</span><span class="v">38 weights + 10 biases</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- MAIN VIZ -->
+<section class="viz reveal">
+  <div class="viz-header">
+    <h2 class="serif">The <em>forward pass</em> — visualised.</h2>
+    <div class="eyebrow">Click input · Watch signal</div>
+  </div>
+
+  <div class="stage">
+
+    <!-- LEFT: Input space -->
+    <div class="panel input-panel">
+      <div class="panel-label"><span>01 — Input space</span><span class="pill">2D</span></div>
+      <h3 class="serif">Drop a point.</h3>
+      <p>The network classifies points by which diagonal they lie on. Try opposite corners to see the network change its mind.</p>
+      <div class="input-canvas-wrap">
+        <canvas id="inputCanvas"></canvas>
+      </div>
+      <div class="input-coords">
+        <span>x₁ = <span class="val" id="x1Val">0.00</span></span>
+        <span>x₂ = <span class="val" id="x2Val">0.00</span></span>
+      </div>
+      <div class="legend">
+        <div class="legend-item"><span class="legend-swatch" style="background:var(--class-a)"></span>Class A region (same-sign corners)</div>
+        <div class="legend-item"><span class="legend-swatch" style="background:var(--class-b)"></span>Class B region (mixed-sign corners)</div>
+        <div class="legend-item"><span class="legend-swatch" style="background:#fff"></span>Your input point</div>
+      </div>
+    </div>
+
+    <!-- CENTER: Network -->
+    <div class="network-panel">
+      <div class="network-header">
+        <div>
+          <div class="network-title serif">The <em>network</em></div>
+          <div class="eyebrow" style="margin-top:6px">A 3-layer perceptron</div>
+        </div>
+        <div class="network-status">
+          <span class="now" id="phaseLabel">Idle</span>
+          <span id="phaseDetail">Click a point to begin</span>
+        </div>
+      </div>
+      <div class="network-svg-wrap">
+        <svg id="networkSvg" viewBox="0 0 800 460" preserveAspectRatio="xMidYMid meet"></svg>
+      </div>
+      <div class="layer-labels">
+        <div class="layer-label" data-layer="0"><span>Input</span><small>x₁, x₂</small></div>
+        <div class="layer-label" data-layer="1"><span>Hidden 1</span><small>tanh · 4 units</small></div>
+        <div class="layer-label" data-layer="2"><span>Hidden 2</span><small>tanh · 4 units</small></div>
+        <div class="layer-label" data-layer="3"><span>Output</span><small>softmax · 2 units</small></div>
+      </div>
+    </div>
+
+    <!-- RIGHT: Math -->
+    <div class="panel math-panel">
+      <div class="panel-label"><span>02 — Live computation</span><span class="pill">PER NEURON</span></div>
+      <h3 class="serif">The arithmetic.</h3>
+      <p class="sub">For each neuron: <span class="mono">z = Wx + b</span>, then <span class="mono">a = tanh(z)</span>.</p>
+      <div id="mathSteps"></div>
+      <div class="output-display">
+        <div class="panel-label" style="margin:0 0 8px"><span>03 — Output</span><span class="pill">SOFTMAX</span></div>
+        <div class="output-bars">
+          <div class="output-bar a">
+            <span class="lbl">Class A</span>
+            <span class="track"><span class="fill" id="outA" style="width:50%"></span></span>
+            <span class="pct" id="outAPct">50%</span>
+          </div>
+          <div class="output-bar b">
+            <span class="lbl">Class B</span>
+            <span class="track"><span class="fill" id="outB" style="width:50%"></span></span>
+            <span class="pct" id="outBPct">50%</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- CONTROLS -->
+  <div class="controls">
+    <button class="btn primary" id="playBtn">
+      <svg viewBox="0 0 10 10"><polygon points="2,1 9,5 2,9" fill="currentColor"/></svg>
+      <span id="playLabel">Run forward pass</span>
+    </button>
+    <button class="btn" id="stepBtn">
+      <svg viewBox="0 0 10 10"><polygon points="2,1 7,5 2,9" fill="currentColor"/><rect x="7.5" y="1" width="1.5" height="8" fill="currentColor"/></svg>
+      Step layer
+    </button>
+    <button class="btn" id="resetBtn">
+      <svg viewBox="0 0 10 10"><path d="M1,5 A4,4 0 1,1 5,9 L3,7" stroke="currentColor" stroke-width="1.2" fill="none"/></svg>
+      Reset
+    </button>
+    <div class="preset-row">
+      <button class="preset" data-preset="0.7,0.7">UPPER-RIGHT</button>
+      <button class="preset" data-preset="-0.7,-0.7">LOWER-LEFT</button>
+      <button class="preset" data-preset="0.7,-0.7">LOWER-RIGHT</button>
+      <button class="preset" data-preset="-0.7,0.7">UPPER-LEFT</button>
+    </div>
+    <div class="speed">
+      <span>Speed</span>
+      <input type="range" id="speed" min="200" max="2000" value="900" step="100">
+    </div>
+  </div>
+</section>
+
+<!-- NEURON ZOOM -->
+<section class="zoom reveal">
+  <div class="zoom-grid">
+    <div class="zoom-text">
+      <div class="eyebrow">04 — Inside a single neuron</div>
+      <h2 class="serif">A neuron is a <em>weighted vote</em>.</h2>
+      <p>Each connection coming in carries a <strong>weight</strong> — a number that says "this input matters this much, in this direction." The neuron multiplies each input by its weight, sums them, adds a <strong>bias</strong>, then squashes the result through a curve.</p>
+      <p>That squash — the <strong>activation function</strong> — is what makes the network non-linear, and it's the only reason a stack of layers can learn anything more interesting than a straight line.</p>
+      <div class="formula-card">
+        <div class="formula-line">z = w₁·x₁ + w₂·x₂ + b<span class="annot">// weighted sum + bias</span></div>
+        <div class="formula-line">a = tanh(z)<span class="annot">// squash into (-1, +1)</span></div>
+      </div>
+    </div>
+    <div class="zoom-viz">
+      <svg id="zoomSvg" viewBox="0 0 500 460"></svg>
+    </div>
+  </div>
+</section>
+
+<!-- CLOSING -->
+<section class="closing reveal">
+  <div class="eyebrow">05 — The bigger picture</div>
+  <h2 class="serif">What you just watched is, at its heart, <em>all of it</em>.</h2>
+  <p>A network with billions of parameters is the same machinery — more neurons, more layers, more dimensions. Training a network is the inverse of what you just saw: instead of running signal forward, you push <em>error</em> backward and nudge every weight a tiny step toward being less wrong. Do that a few million times, and the weights become something that looks, from the outside, like understanding.</p>
+</section>
+
+</div>
+
+<footer class="foot">
+  <span>Neural Transmission · A field guide</span>
+  <span>Click · Watch · Repeat</span>
+</footer>
+
+<script>
+// ============================================================
+// NETWORK DEFINITION — hand-tuned weights for XOR-style task
+// ============================================================
+// Architecture: 2 → 4 → 4 → 2
+// Class A: same-sign quadrants (++ or --)
+// Class B: mixed-sign quadrants (+- or -+)
+
+const W1 = [[ 5, 5], [-5,-5], [ 5,-5], [-5, 5]];      // 4×2
+const b1 = [-2.5, -2.5, -2.5, -2.5];
+
+const W2 = [[ 3, 3,-3,-3],
+            [-3,-3, 3, 3],
+            [ 2, 0, 0, 2],
+            [ 0, 2, 2, 0]];                            // 4×4
+const b2 = [0, 0, -1, -1];
+
+const W3 = [[ 4,-4, 1, 0],
+            [-4, 4, 0, 1]];                            // 2×4
+const b3 = [0, 0];
+
+function tanh(x){return Math.tanh(x)}
+function softmax(arr){
+  const m = Math.max(...arr);
+  const e = arr.map(v => Math.exp(v-m));
+  const s = e.reduce((a,b)=>a+b,0);
+  return e.map(v => v/s);
+}
+
+function forward(x1, x2){
+  const input = [x1, x2];
+  // Layer 1
+  const z1 = W1.map((row,i) => row[0]*x1 + row[1]*x2 + b1[i]);
+  const a1 = z1.map(tanh);
+  // Layer 2
+  const z2 = W2.map((row,i) => row.reduce((s,w,j) => s + w*a1[j], 0) + b2[i]);
+  const a2 = z2.map(tanh);
+  // Layer 3
+  const z3 = W3.map((row,i) => row.reduce((s,w,j) => s + w*a2[j], 0) + b3[i]);
+  const a3 = softmax(z3);
+  return {input, z1, a1, z2, a2, z3, a3};
+}
+
+// ============================================================
+// NETWORK SVG SETUP
+// ============================================================
+const svg = document.getElementById('networkSvg');
+const NS = 'http://www.w3.org/2000/svg';
+const SVG_W = 800, SVG_H = 460;
+
+// Layer x-positions
+const LAYER_X = [90, 310, 530, 720];
+const LAYER_SIZES = [2, 4, 4, 2];
+const LAYER_NAMES = ['INPUT', 'HIDDEN 1', 'HIDDEN 2', 'OUTPUT'];
+
+function nodeY(layerIdx, nodeIdx){
+  const n = LAYER_SIZES[layerIdx];
+  const padding = 60;
+  const usable = SVG_H - 2*padding;
+  if(n===1) return SVG_H/2;
+  return padding + (usable * nodeIdx) / (n-1);
+}
+
+// Build SVG structure
+function buildNetwork(){
+  svg.innerHTML = '';
+
+  // Layer dividers + labels
+  for(let l=0; l<4; l++){
+    const tx = document.createElementNS(NS,'text');
+    tx.setAttribute('x', LAYER_X[l]);
+    tx.setAttribute('y', 30);
+    tx.setAttribute('class','layer-name');
+    tx.textContent = LAYER_NAMES[l];
+    svg.appendChild(tx);
+  }
+
+  // Edges
+  const edgeGroups = [
+    {from:0, to:1, W:W1},
+    {from:1, to:2, W:W2},
+    {from:2, to:3, W:W3}
+  ];
+
+  edgeGroups.forEach((eg, gi) => {
+    const g = document.createElementNS(NS,'g');
+    g.setAttribute('id','edges-'+gi);
+    for(let i=0; i<LAYER_SIZES[eg.to]; i++){
+      for(let j=0; j<LAYER_SIZES[eg.from]; j++){
+        const w = eg.W[i][j];
+        const x1=LAYER_X[eg.from], y1=nodeY(eg.from,j);
+        const x2=LAYER_X[eg.to],   y2=nodeY(eg.to,i);
+        // curved edge
+        const cx = (x1+x2)/2;
+        const path = document.createElementNS(NS,'path');
+        path.setAttribute('d', `M${x1},${y1} C${cx},${y1} ${cx},${y2} ${x2},${y2}`);
+        path.setAttribute('class','edge');
+        path.setAttribute('stroke', w >= 0 ? 'var(--pos)' : 'var(--neg)');
+        path.setAttribute('stroke-width', Math.min(2.5, 0.3 + Math.abs(w)*0.4));
+        path.setAttribute('opacity', 0.18 + Math.min(0.5, Math.abs(w)*0.08));
+        path.dataset.from = `${eg.from}-${j}`;
+        path.dataset.to   = `${eg.to}-${i}`;
+        path.dataset.weight = w;
+        g.appendChild(path);
+      }
+    }
+    svg.appendChild(g);
+  });
+
+  // Signal layer (drawn on top of edges, below nodes)
+  const sigLayer = document.createElementNS(NS,'g');
+  sigLayer.setAttribute('id','signals');
+  svg.appendChild(sigLayer);
+
+  // Neurons
+  for(let l=0; l<4; l++){
+    for(let i=0; i<LAYER_SIZES[l]; i++){
+      const cx = LAYER_X[l], cy = nodeY(l,i);
+      const r = (l===0||l===3) ? 18 : 16;
+
+      // outer ring
+      const ring = document.createElementNS(NS,'circle');
+      ring.setAttribute('cx', cx); ring.setAttribute('cy', cy);
+      ring.setAttribute('r', r+4);
+      ring.setAttribute('fill','none');
+      ring.setAttribute('stroke','var(--border)');
+      ring.setAttribute('stroke-width','1');
+      ring.setAttribute('id', `ring-${l}-${i}`);
+      svg.appendChild(ring);
+
+      // neuron body
+      const c = document.createElementNS(NS,'circle');
+      c.setAttribute('cx', cx); c.setAttribute('cy', cy);
+      c.setAttribute('r', r);
+      c.setAttribute('class','neuron-circle idle');
+      c.setAttribute('fill','var(--bg-elev-2)');
+      c.setAttribute('stroke','var(--border-bright)');
+      c.setAttribute('stroke-width','1');
+      c.setAttribute('id', `neuron-${l}-${i}`);
+      svg.appendChild(c);
+
+      // neuron label (id when idle)
+      const lbl = document.createElementNS(NS,'text');
+      lbl.setAttribute('x', cx); lbl.setAttribute('y', cy);
+      lbl.setAttribute('class','neuron-label');
+      lbl.setAttribute('id', `label-${l}-${i}`);
+      lbl.textContent = neuronName(l,i);
+      svg.appendChild(lbl);
+
+      // activation value (shown when active)
+      const val = document.createElementNS(NS,'text');
+      val.setAttribute('x', cx); val.setAttribute('y', cy);
+      val.setAttribute('class','neuron-value');
+      val.setAttribute('id', `value-${l}-${i}`);
+      val.textContent = '';
+      svg.appendChild(val);
+    }
+  }
+}
+
+function neuronName(l,i){
+  if(l===0) return ['x₁','x₂'][i];
+  if(l===3) return ['A','B'][i];
+  return (l===1?'h':'g') + (i+1);
+}
+
+buildNetwork();
+
+// ============================================================
+// INPUT CANVAS
+// ============================================================
+const canvas = document.getElementById('inputCanvas');
+const ctx = canvas.getContext('2d');
+let cw, ch;
+let currentX1 = 0, currentX2 = 0;
+
+function sizeCanvas(){
+  const rect = canvas.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = rect.width * dpr;
+  canvas.height = rect.height * dpr;
+  cw = rect.width; ch = rect.height;
+  ctx.scale(dpr, dpr);
+  drawInputCanvas();
+}
+
+function drawInputCanvas(){
+  ctx.fillStyle = '#08080d';
+  ctx.fillRect(0,0,cw,ch);
+
+  // Decision boundary heatmap (low-res sampled)
+  const step = 8;
+  for(let py=0; py<ch; py+=step){
+    for(let px=0; px<cw; px+=step){
+      const x1 = (px/cw)*2 - 1;
+      const x2 = 1 - (py/ch)*2;
+      const r = forward(x1, x2);
+      const p = r.a3[0]; // prob class A
+      // Color: blend class-a (yellow) and class-b (blue)
+      const a = p;
+      const colA = [244,194,91];   // class A
+      const colB = [122,167,255];  // class B
+      const rC = Math.round(colA[0]*a + colB[0]*(1-a));
+      const gC = Math.round(colA[1]*a + colB[1]*(1-a));
+      const bC = Math.round(colA[2]*a + colB[2]*(1-a));
+      // soft, only show the colored tint
+      ctx.fillStyle = `rgba(${rC},${gC},${bC},0.18)`;
+      ctx.fillRect(px, py, step, step);
+    }
+  }
+
+  // Grid
+  ctx.strokeStyle = 'rgba(255,255,255,0.04)';
+  ctx.lineWidth = 1;
+  for(let i=1;i<10;i++){
+    ctx.beginPath();
+    ctx.moveTo((i/10)*cw, 0);
+    ctx.lineTo((i/10)*cw, ch);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, (i/10)*ch);
+    ctx.lineTo(cw, (i/10)*ch);
+    ctx.stroke();
+  }
+
+  // Axes (center cross)
+  ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+  ctx.beginPath();
+  ctx.moveTo(cw/2, 0); ctx.lineTo(cw/2, ch);
+  ctx.moveTo(0, ch/2); ctx.lineTo(cw, ch/2);
+  ctx.stroke();
+
+  // Axis labels
+  ctx.fillStyle = 'rgba(155,155,165,0.7)';
+  ctx.font = '9px JetBrains Mono';
+  ctx.fillText('+1', cw-18, ch/2-4);
+  ctx.fillText('-1', 4, ch/2-4);
+  ctx.fillText('+1', cw/2+4, 12);
+  ctx.fillText('-1', cw/2+4, ch-4);
+
+  // Point
+  const px = ((currentX1+1)/2)*cw;
+  const py = ((1-currentX2)/2)*ch;
+  // glow
+  const grad = ctx.createRadialGradient(px,py,0,px,py,20);
+  grad.addColorStop(0, 'rgba(240,236,228,0.5)');
+  grad.addColorStop(1, 'rgba(240,236,228,0)');
+  ctx.fillStyle = grad;
+  ctx.beginPath(); ctx.arc(px,py,20,0,Math.PI*2); ctx.fill();
+  // dot
+  ctx.fillStyle = '#f0ece4';
+  ctx.beginPath(); ctx.arc(px,py,5,0,Math.PI*2); ctx.fill();
+  ctx.strokeStyle = '#0a0a0f';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+}
+
+canvas.addEventListener('click', e => {
+  const rect = canvas.getBoundingClientRect();
+  const px = e.clientX - rect.left;
+  const py = e.clientY - rect.top;
+  currentX1 = (px/rect.width)*2 - 1;
+  currentX2 = 1 - (py/rect.height)*2;
+  currentX1 = Math.max(-1, Math.min(1, currentX1));
+  currentX2 = Math.max(-1, Math.min(1, currentX2));
+  document.getElementById('x1Val').textContent = currentX1.toFixed(2);
+  document.getElementById('x2Val').textContent = currentX2.toFixed(2);
+  drawInputCanvas();
+  resetAnimation();
+  playForwardPass();
+});
+
+window.addEventListener('resize', sizeCanvas);
+sizeCanvas();
+
+// ============================================================
+// ANIMATION: forward pass
+// ============================================================
+let animState = null;
+let animTimers = [];
+let currentLayer = -1;
+
+function clearTimers(){
+  animTimers.forEach(t => clearTimeout(t));
+  animTimers = [];
+}
+
+function resetAnimation(){
+  clearTimers();
+  currentLayer = -1;
+  // Clear neuron values
+  for(let l=0;l<4;l++){
+    for(let i=0;i<LAYER_SIZES[l];i++){
+      const c = document.getElementById(`neuron-${l}-${i}`);
+      const v = document.getElementById(`value-${l}-${i}`);
+      const lbl = document.getElementById(`label-${l}-${i}`);
+      const ring = document.getElementById(`ring-${l}-${i}`);
+      c.setAttribute('fill','var(--bg-elev-2)');
+      c.setAttribute('stroke','var(--border-bright)');
+      c.style.filter = '';
+      c.classList.add('idle');
+      v.classList.remove('show');
+      v.textContent = '';
+      lbl.style.opacity = 1;
+      ring.setAttribute('stroke','var(--border)');
+    }
+  }
+  // Clear edges back to default
+  svg.querySelectorAll('.edge').forEach(e => {
+    const w = parseFloat(e.dataset.weight);
+    e.setAttribute('opacity', 0.18 + Math.min(0.5, Math.abs(w)*0.08));
+    e.classList.remove('dim');
+  });
+  // Clear signals
+  document.getElementById('signals').innerHTML = '';
+  // Clear math
+  document.getElementById('mathSteps').innerHTML = '';
+  // Reset layer labels
+  document.querySelectorAll('.layer-label').forEach(l => l.classList.remove('active'));
+  document.getElementById('phaseLabel').textContent = 'Ready';
+  document.getElementById('phaseDetail').textContent = 'Press play';
+}
+
+function lightNeuron(l, i, activation){
+  const c = document.getElementById(`neuron-${l}-${i}`);
+  const v = document.getElementById(`value-${l}-${i}`);
+  const lbl = document.getElementById(`label-${l}-${i}`);
+  const ring = document.getElementById(`ring-${l}-${i}`);
+  const intensity = Math.min(1, Math.abs(activation));
+  c.classList.remove('idle');
+  if(activation >= 0){
+    const alpha = 0.15 + intensity*0.85;
+    c.setAttribute('fill', `rgba(110,231,197,${alpha})`);
+    c.setAttribute('stroke', 'var(--pos)');
+    c.style.filter = `drop-shadow(0 0 ${4+intensity*8}px rgba(110,231,197,${0.3+intensity*0.5}))`;
+    ring.setAttribute('stroke', `rgba(110,231,197,${0.3+intensity*0.5})`);
+  } else {
+    const alpha = 0.15 + intensity*0.85;
+    c.setAttribute('fill', `rgba(249,115,84,${alpha})`);
+    c.setAttribute('stroke', 'var(--neg)');
+    c.style.filter = `drop-shadow(0 0 ${4+intensity*8}px rgba(249,115,84,${0.3+intensity*0.5}))`;
+    ring.setAttribute('stroke', `rgba(249,115,84,${0.3+intensity*0.5})`);
+  }
+  lbl.style.opacity = 0;
+  v.textContent = activation.toFixed(2);
+  v.classList.add('show');
+  // particle burst proportional to intensity
+  burstAt(LAYER_X[l], nodeY(l, i), activation >= 0 ? 'pos' : 'neg', 4 + Math.round(intensity*5));
+}
+
+function burstAt(cx, cy, sign, count){
+  const color = sign === 'pos' ? 'var(--pos)' : 'var(--neg)';
+  for(let k=0; k<count; k++){
+    const angle = (Math.PI*2 * k)/count + Math.random()*0.5;
+    const dist = 22 + Math.random()*14;
+    const x2 = cx + Math.cos(angle)*dist;
+    const y2 = cy + Math.sin(angle)*dist;
+    const p = document.createElementNS(NS,'circle');
+    p.setAttribute('cx', cx); p.setAttribute('cy', cy);
+    p.setAttribute('r', 1.6 + Math.random()*1.2);
+    p.setAttribute('fill', color);
+    p.setAttribute('class','burst-particle');
+    p.style.transition = 'cx 700ms cubic-bezier(0.2,0.8,0.3,1), cy 700ms cubic-bezier(0.2,0.8,0.3,1)';
+    document.getElementById('signals').appendChild(p);
+    requestAnimationFrame(() => {
+      p.setAttribute('cx', x2);
+      p.setAttribute('cy', y2);
+    });
+    setTimeout(() => p.remove(), 800);
+  }
+}
+
+function fireSignal(fromL, fromI, toL, toI, weight, duration){
+  return new Promise(resolve => {
+    const x1=LAYER_X[fromL], y1=nodeY(fromL,fromI);
+    const x2=LAYER_X[toL],   y2=nodeY(toL,toI);
+    const cx = (x1+x2)/2;
+    const pathStr = `M${x1},${y1} C${cx},${y1} ${cx},${y2} ${x2},${y2}`;
+    const color = weight >= 0 ? 'var(--pos)' : 'var(--neg)';
+    const glowColor = weight>=0?'rgba(110,231,197,0.8)':'rgba(249,115,84,0.8)';
+
+    const sig = document.createElementNS(NS,'circle');
+    sig.setAttribute('r', 3);
+    sig.setAttribute('fill', color);
+    sig.style.filter = `drop-shadow(0 0 4px ${glowColor})`;
+    document.getElementById('signals').appendChild(sig);
+
+    const animate = document.createElementNS(NS,'animateMotion');
+    animate.setAttribute('dur', duration+'ms');
+    animate.setAttribute('repeatCount', '1');
+    animate.setAttribute('fill','freeze');
+    animate.setAttribute('path', pathStr);
+    sig.appendChild(animate);
+    animate.beginElement();
+
+    // emit small trailing dots along the path
+    const trailCount = 4;
+    for(let k=1; k<=trailCount; k++){
+      setTimeout(() => {
+        const tr = document.createElementNS(NS,'circle');
+        tr.setAttribute('r', 1.6);
+        tr.setAttribute('fill', color);
+        tr.setAttribute('class','signal-trail');
+        tr.style.filter = `drop-shadow(0 0 2px ${glowColor})`;
+        document.getElementById('signals').appendChild(tr);
+        const a = document.createElementNS(NS,'animateMotion');
+        a.setAttribute('dur', (duration*0.85)+'ms');
+        a.setAttribute('repeatCount','1');
+        a.setAttribute('fill','freeze');
+        a.setAttribute('path', pathStr);
+        tr.appendChild(a);
+        a.beginElement();
+        setTimeout(() => tr.remove(), duration*0.95);
+      }, (duration/trailCount/2.5)*k);
+    }
+
+    setTimeout(() => {
+      sig.remove();
+      resolve();
+    }, duration);
+  });
+}
+
+function dimEdgesExcept(toLayer, toIdx){
+  svg.querySelectorAll('.edge').forEach(e => {
+    if(e.dataset.to === `${toLayer}-${toIdx}`){
+      const w = parseFloat(e.dataset.weight);
+      e.setAttribute('opacity', 0.4 + Math.min(0.6, Math.abs(w)*0.15));
+    } else {
+      e.setAttribute('opacity', 0.08);
+    }
+  });
+}
+
+function undimEdges(){
+  svg.querySelectorAll('.edge').forEach(e => {
+    const w = parseFloat(e.dataset.weight);
+    e.setAttribute('opacity', 0.18 + Math.min(0.5, Math.abs(w)*0.08));
+  });
+}
+
+function addMathStep(layer, neuronIdx, weights, inputs, bias, z, a, isOutput=false){
+  const div = document.createElement('div');
+  div.className = 'math-step active';
+  const layerName = isOutput ? 'OUTPUT' : (layer===1 ? 'HIDDEN 1' : 'HIDDEN 2');
+  const neuronName_ = isOutput ? ['A','B'][neuronIdx] : (layer===1?'h':'g')+(neuronIdx+1);
+
+  let formula = '';
+  for(let j=0; j<weights.length; j++){
+    const w = weights[j];
+    const x = inputs[j];
+    const sign = w >= 0 ? (j===0?'':' + ') : ' − ';
+    const cls = w >= 0 ? 'pos-val' : 'neg-val';
+    formula += `<span class="${cls}">${sign}${Math.abs(w).toFixed(1)}</span><span class="op">·</span>${x.toFixed(2)}`;
+  }
+  const biasSign = bias >= 0 ? ' + ' : ' − ';
+  if(Math.abs(bias) > 0.001){
+    formula += `<span class="op">${biasSign}</span>${Math.abs(bias).toFixed(1)}<span class="op"> (bias)</span>`;
+  }
+
+  const resultClass = a >= 0 ? '' : 'neg';
+  const aLabel = isOutput ? 'logit' : 'a = tanh(z)';
+  const aVal = isOutput ? z.toFixed(3) : a.toFixed(3);
+
+  div.innerHTML = `
+    <div class="math-step-label"><span>${layerName} · <span class="neuron-tag">${neuronName_}</span></span><span>z = Wx + b</span></div>
+    <div class="formula">z = ${formula} = <strong>${z.toFixed(3)}</strong></div>
+    <div class="result ${resultClass}"><span>${aLabel}</span><span>${aVal}</span></div>
+  `;
+  const container = document.getElementById('mathSteps');
+  container.appendChild(div);
+  // scroll to keep latest visible
+  container.scrollTop = container.scrollHeight;
+}
+
+function pickFeatureIndex(activations){
+  let best = 0, bestVal = Math.abs(activations[0]);
+  for(let i=1; i<activations.length; i++){
+    if(Math.abs(activations[i]) > bestVal){ bestVal = Math.abs(activations[i]); best = i; }
+  }
+  return best;
+}
+
+function countUp(el, from, to, duration){
+  const start = performance.now();
+  function tick(now){
+    const t = Math.min(1, (now - start) / duration);
+    const eased = 1 - Math.pow(1 - t, 3);
+    const v = from + (to - from) * eased;
+    el.textContent = v.toFixed(0) + '%';
+    if(t < 1) requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+}
+
+async function playForwardPass(){
+  const speed = parseInt(document.getElementById('speed').value);
+  const r = forward(currentX1, currentX2);
+  animState = r;
+
+  // Pick which neurons get a written equation (one per hidden layer, both outputs)
+  const featureH1 = pickFeatureIndex(r.a1);
+  const featureH2 = pickFeatureIndex(r.a2);
+
+  document.getElementById('mathSteps').innerHTML = '';
+
+  // ---- Layer 0: Input ----
+  document.querySelector('.layer-label[data-layer="0"]').classList.add('active');
+  document.getElementById('phaseLabel').textContent = 'Input';
+  document.getElementById('phaseDetail').textContent = `x = (${currentX1.toFixed(2)}, ${currentX2.toFixed(2)})`;
+  lightNeuron(0, 0, currentX1);
+  lightNeuron(0, 1, currentX2);
+  await sleep(speed*0.6);
+
+  // ---- Layer 1 ----
+  document.querySelector('.layer-label[data-layer="0"]').classList.remove('active');
+  document.querySelector('.layer-label[data-layer="1"]').classList.add('active');
+  document.getElementById('phaseLabel').textContent = 'Hidden Layer 1';
+  document.getElementById('phaseDetail').textContent = '2 → 4 · weighted sum + tanh';
+
+  for(let i=0; i<LAYER_SIZES[1]; i++){
+    dimEdgesExcept(1, i);
+    const promises = [];
+    for(let j=0; j<LAYER_SIZES[0]; j++){
+      promises.push(fireSignal(0, j, 1, i, W1[i][j], speed*0.7));
+    }
+    await Promise.all(promises);
+    lightNeuron(1, i, r.a1[i]);
+    if(i === featureH1) addMathStep(1, i, W1[i], r.input, b1[i], r.z1[i], r.a1[i]);
+    await sleep(speed*0.15);
+  }
+  undimEdges();
+  document.querySelector('.layer-label[data-layer="1"]').classList.remove('active');
+  await sleep(speed*0.3);
+
+  // ---- Layer 2 ----
+  document.querySelector('.layer-label[data-layer="2"]').classList.add('active');
+  document.getElementById('phaseLabel').textContent = 'Hidden Layer 2';
+  document.getElementById('phaseDetail').textContent = '4 → 4 · weighted sum + tanh';
+
+  for(let i=0; i<LAYER_SIZES[2]; i++){
+    dimEdgesExcept(2, i);
+    const promises = [];
+    for(let j=0; j<LAYER_SIZES[1]; j++){
+      promises.push(fireSignal(1, j, 2, i, W2[i][j], speed*0.7));
+    }
+    await Promise.all(promises);
+    lightNeuron(2, i, r.a2[i]);
+    if(i === featureH2) addMathStep(2, i, W2[i], r.a1, b2[i], r.z2[i], r.a2[i]);
+    await sleep(speed*0.15);
+  }
+  undimEdges();
+  document.querySelector('.layer-label[data-layer="2"]').classList.remove('active');
+  await sleep(speed*0.3);
+
+  // ---- Layer 3 (output, softmax) ----
+  document.querySelector('.layer-label[data-layer="3"]').classList.add('active');
+  document.getElementById('phaseLabel').textContent = 'Output Layer';
+  document.getElementById('phaseDetail').textContent = '4 → 2 · softmax';
+
+  for(let i=0; i<LAYER_SIZES[3]; i++){
+    dimEdgesExcept(3, i);
+    const promises = [];
+    for(let j=0; j<LAYER_SIZES[2]; j++){
+      promises.push(fireSignal(2, j, 3, i, W3[i][j], speed*0.7));
+    }
+    await Promise.all(promises);
+    const prob = r.a3[i];
+    lightNeuron(3, i, prob*2 - 1 > 0 ? prob : -prob);
+    addMathStep(3, i, W3[i], r.a2, b3[i], r.z3[i], prob, true);
+    await sleep(speed*0.15);
+  }
+  undimEdges();
+
+  // Update output bars with count-up
+  const prevA = parseFloat(document.getElementById('outAPct').textContent) || 50;
+  const prevB = parseFloat(document.getElementById('outBPct').textContent) || 50;
+  const aPct = (r.a3[0]*100);
+  const bPct = (r.a3[1]*100);
+  document.getElementById('outA').style.width = aPct + '%';
+  document.getElementById('outB').style.width = bPct + '%';
+  countUp(document.getElementById('outAPct'), prevA, aPct, 900);
+  countUp(document.getElementById('outBPct'), prevB, bPct, 900);
+
+  document.getElementById('phaseLabel').textContent = 'Complete';
+  const winner = r.a3[0] > r.a3[1] ? 'Class A' : 'Class B';
+  const conf = Math.max(r.a3[0], r.a3[1]);
+  document.getElementById('phaseDetail').textContent = `${winner} · ${(conf*100).toFixed(1)}% conf.`;
+  document.querySelector('.layer-label[data-layer="3"]').classList.remove('active');
+}
+
+function sleep(ms){
+  return new Promise(resolve => {
+    const t = setTimeout(resolve, ms);
+    animTimers.push(t);
+  });
+}
+
+// ============================================================
+// CONTROLS
+// ============================================================
+document.getElementById('playBtn').addEventListener('click', () => {
+  resetAnimation();
+  playForwardPass();
+});
+document.getElementById('resetBtn').addEventListener('click', resetAnimation);
+
+document.querySelectorAll('.preset').forEach(p => {
+  p.addEventListener('click', () => {
+    const [x1, x2] = p.dataset.preset.split(',').map(parseFloat);
+    currentX1 = x1; currentX2 = x2;
+    document.getElementById('x1Val').textContent = x1.toFixed(2);
+    document.getElementById('x2Val').textContent = x2.toFixed(2);
+    drawInputCanvas();
+    resetAnimation();
+    playForwardPass();
+  });
+});
+
+// Step button: run one layer at a time
+let stepLayer = 0;
+document.getElementById('stepBtn').addEventListener('click', async () => {
+  if(stepLayer === 0){
+    resetAnimation();
+    document.querySelector('.layer-label[data-layer="0"]').classList.add('active');
+    lightNeuron(0,0,currentX1);
+    lightNeuron(0,1,currentX2);
+    stepLayer = 1;
+    return;
+  }
+  const r = forward(currentX1, currentX2);
+  const speed = parseInt(document.getElementById('speed').value);
+  const featureH1 = pickFeatureIndex(r.a1);
+  const featureH2 = pickFeatureIndex(r.a2);
+
+  if(stepLayer === 1){
+    document.querySelector('.layer-label[data-layer="0"]').classList.remove('active');
+    document.querySelector('.layer-label[data-layer="1"]').classList.add('active');
+    for(let i=0;i<4;i++){
+      const promises=[];
+      for(let j=0;j<2;j++) promises.push(fireSignal(0,j,1,i,W1[i][j],speed*0.5));
+      await Promise.all(promises);
+      lightNeuron(1,i,r.a1[i]);
+      if(i === featureH1) addMathStep(1,i,W1[i],r.input,b1[i],r.z1[i],r.a1[i]);
+    }
+    stepLayer = 2;
+  } else if(stepLayer === 2){
+    document.querySelector('.layer-label[data-layer="1"]').classList.remove('active');
+    document.querySelector('.layer-label[data-layer="2"]').classList.add('active');
+    for(let i=0;i<4;i++){
+      const promises=[];
+      for(let j=0;j<4;j++) promises.push(fireSignal(1,j,2,i,W2[i][j],speed*0.5));
+      await Promise.all(promises);
+      lightNeuron(2,i,r.a2[i]);
+      if(i === featureH2) addMathStep(2,i,W2[i],r.a1,b2[i],r.z2[i],r.a2[i]);
+    }
+    stepLayer = 3;
+  } else if(stepLayer === 3){
+    document.querySelector('.layer-label[data-layer="2"]').classList.remove('active');
+    document.querySelector('.layer-label[data-layer="3"]').classList.add('active');
+    for(let i=0;i<2;i++){
+      const promises=[];
+      for(let j=0;j<4;j++) promises.push(fireSignal(2,j,3,i,W3[i][j],speed*0.5));
+      await Promise.all(promises);
+      const prob = r.a3[i];
+      lightNeuron(3,i, prob*2 - 1 > 0 ? prob : -prob);
+      addMathStep(3,i,W3[i],r.a2,b3[i],r.z3[i],prob,true);
+    }
+    const prevA = parseFloat(document.getElementById('outAPct').textContent) || 50;
+    const prevB = parseFloat(document.getElementById('outBPct').textContent) || 50;
+    document.getElementById('outA').style.width = (r.a3[0]*100)+'%';
+    document.getElementById('outB').style.width = (r.a3[1]*100)+'%';
+    countUp(document.getElementById('outAPct'), prevA, r.a3[0]*100, 900);
+    countUp(document.getElementById('outBPct'), prevB, r.a3[1]*100, 900);
+    stepLayer = 0;
+  }
+});
+
+// Reset button also resets step
+const origReset = document.getElementById('resetBtn').onclick;
+document.getElementById('resetBtn').addEventListener('click', () => { stepLayer = 0; });
+
+// ============================================================
+// SINGLE NEURON ZOOM VIZ
+// ============================================================
+function buildZoomNeuron(){
+  const zsvg = document.getElementById('zoomSvg');
+  zsvg.innerHTML = '';
+  const W=500, H=460;
+  const cx=320, cy=230, R=70;
+
+  // input dots
+  const inputs = [
+    {x:60, y:120, label:'x₁', val:0.7, weight:1.2},
+    {x:60, y:230, label:'x₂', val:-0.3, weight:-0.8},
+    {x:60, y:340, label:'x₃', val:0.5, weight:0.4},
+  ];
+
+  inputs.forEach((inp,i) => {
+    // edge
+    const w = inp.weight;
+    const p = document.createElementNS(NS,'path');
+    p.setAttribute('d',`M${inp.x+18},${inp.y} C${(inp.x+cx)/2},${inp.y} ${(inp.x+cx)/2},${cy} ${cx-R},${cy + (i-1)*15}`);
+    p.setAttribute('fill','none');
+    p.setAttribute('stroke', w>=0?'var(--pos)':'var(--neg)');
+    p.setAttribute('stroke-width', 0.8 + Math.abs(w)*0.8);
+    p.setAttribute('opacity', 0.5);
+    zsvg.appendChild(p);
+
+    // weight label
+    const wt = document.createElementNS(NS,'text');
+    wt.setAttribute('x', (inp.x+cx)/2 - 20);
+    wt.setAttribute('y', inp.y + (cy-inp.y)*0.3 - 6);
+    wt.setAttribute('fill', w>=0?'var(--pos)':'var(--neg)');
+    wt.setAttribute('font-family','JetBrains Mono');
+    wt.setAttribute('font-size','11');
+    wt.textContent = `w = ${w.toFixed(1)}`;
+    zsvg.appendChild(wt);
+
+    // input dot
+    const c = document.createElementNS(NS,'circle');
+    c.setAttribute('cx', inp.x); c.setAttribute('cy', inp.y); c.setAttribute('r',18);
+    c.setAttribute('fill','var(--bg-elev-2)');
+    c.setAttribute('stroke','var(--border-bright)');
+    zsvg.appendChild(c);
+    const t = document.createElementNS(NS,'text');
+    t.setAttribute('x', inp.x); t.setAttribute('y', inp.y);
+    t.setAttribute('text-anchor','middle'); t.setAttribute('dominant-baseline','middle');
+    t.setAttribute('fill','var(--text-mid)'); t.setAttribute('font-family','JetBrains Mono'); t.setAttribute('font-size','11');
+    t.textContent = inp.label;
+    zsvg.appendChild(t);
+    // value
+    const v = document.createElementNS(NS,'text');
+    v.setAttribute('x', inp.x); v.setAttribute('y', inp.y+34);
+    v.setAttribute('text-anchor','middle');
+    v.setAttribute('fill','var(--text)'); v.setAttribute('font-family','JetBrains Mono'); v.setAttribute('font-size','11');
+    v.textContent = inp.val.toFixed(2);
+    zsvg.appendChild(v);
+  });
+
+  // Big neuron body
+  const ring = document.createElementNS(NS,'circle');
+  ring.setAttribute('cx',cx); ring.setAttribute('cy',cy); ring.setAttribute('r',R+8);
+  ring.setAttribute('fill','none'); ring.setAttribute('stroke','var(--border)');
+  ring.setAttribute('stroke-dasharray','2 4');
+  zsvg.appendChild(ring);
+
+  const body = document.createElementNS(NS,'circle');
+  body.setAttribute('cx',cx); body.setAttribute('cy',cy); body.setAttribute('r',R);
+  body.setAttribute('fill','rgba(110,231,197,0.12)'); body.setAttribute('stroke','var(--pos)');
+  body.setAttribute('stroke-width','1.5');
+  body.style.filter='drop-shadow(0 0 16px rgba(110,231,197,0.3))';
+  zsvg.appendChild(body);
+
+  // sigma symbol
+  const sigma = document.createElementNS(NS,'text');
+  sigma.setAttribute('x',cx); sigma.setAttribute('y',cy-12);
+  sigma.setAttribute('text-anchor','middle'); sigma.setAttribute('dominant-baseline','middle');
+  sigma.setAttribute('fill','var(--text)'); sigma.setAttribute('font-family','Fraunces'); sigma.setAttribute('font-size','32');
+  sigma.setAttribute('font-style','italic');
+  sigma.textContent = 'Σ';
+  zsvg.appendChild(sigma);
+
+  // bias note
+  const bias = document.createElementNS(NS,'text');
+  bias.setAttribute('x',cx); bias.setAttribute('y',cy+18);
+  bias.setAttribute('text-anchor','middle');
+  bias.setAttribute('fill','var(--text-mid)'); bias.setAttribute('font-family','JetBrains Mono'); bias.setAttribute('font-size','10');
+  bias.textContent = '+ bias';
+  zsvg.appendChild(bias);
+
+  // tanh curve inside?
+  // Output arrow
+  const out = document.createElementNS(NS,'path');
+  out.setAttribute('d',`M${cx+R+5},${cy} L${W-90},${cy}`);
+  out.setAttribute('stroke','var(--pos)'); out.setAttribute('stroke-width','1.5');
+  out.setAttribute('fill','none');
+  zsvg.appendChild(out);
+
+  // arrowhead
+  const ah = document.createElementNS(NS,'polygon');
+  ah.setAttribute('points',`${W-90},${cy-4} ${W-82},${cy} ${W-90},${cy+4}`);
+  ah.setAttribute('fill','var(--pos)');
+  zsvg.appendChild(ah);
+
+  // output value
+  const ov = document.createElementNS(NS,'circle');
+  ov.setAttribute('cx',W-50); ov.setAttribute('cy',cy); ov.setAttribute('r',24);
+  ov.setAttribute('fill','rgba(110,231,197,0.2)'); ov.setAttribute('stroke','var(--pos)');
+  zsvg.appendChild(ov);
+
+  // Compute & label
+  const sum = inputs.reduce((s,inp)=>s+inp.val*inp.weight,0) + 0.2;
+  const a = Math.tanh(sum);
+  const ot = document.createElementNS(NS,'text');
+  ot.setAttribute('x',W-50); ot.setAttribute('y',cy-3);
+  ot.setAttribute('text-anchor','middle');
+  ot.setAttribute('fill','var(--text)'); ot.setAttribute('font-family','JetBrains Mono'); ot.setAttribute('font-size','11');
+  ot.textContent = a.toFixed(2);
+  zsvg.appendChild(ot);
+
+  const ot2 = document.createElementNS(NS,'text');
+  ot2.setAttribute('x',W-50); ot2.setAttribute('y',cy+10);
+  ot2.setAttribute('text-anchor','middle');
+  ot2.setAttribute('fill','var(--text-low)'); ot2.setAttribute('font-family','JetBrains Mono'); ot2.setAttribute('font-size','8');
+  ot2.textContent = 'output';
+  zsvg.appendChild(ot2);
+
+  // label above
+  const tlbl = document.createElementNS(NS,'text');
+  tlbl.setAttribute('x',(cx+R+5+W-90)/2); tlbl.setAttribute('y',cy-12);
+  tlbl.setAttribute('text-anchor','middle');
+  tlbl.setAttribute('fill','var(--text-mid)'); tlbl.setAttribute('font-family','JetBrains Mono'); tlbl.setAttribute('font-size','9');
+  tlbl.setAttribute('letter-spacing','2');
+  tlbl.textContent = 'TANH';
+  zsvg.appendChild(tlbl);
+
+  // Animated traveling dots
+  function fireZoom(){
+    inputs.forEach((inp,i) => {
+      const pathStr = `M${inp.x+18},${inp.y} C${(inp.x+cx)/2},${inp.y} ${(inp.x+cx)/2},${cy} ${cx-R},${cy + (i-1)*15}`;
+      const d = document.createElementNS(NS,'circle');
+      d.setAttribute('r',3.5);
+      d.setAttribute('fill', inp.weight>=0?'var(--pos)':'var(--neg)');
+      d.style.filter = `drop-shadow(0 0 4px ${inp.weight>=0?'rgba(110,231,197,0.8)':'rgba(249,115,84,0.8)'})`;
+      zsvg.appendChild(d);
+      const m = document.createElementNS(NS,'animateMotion');
+      m.setAttribute('dur','1800ms');
+      m.setAttribute('repeatCount','1');
+      m.setAttribute('path',pathStr);
+      d.appendChild(m);
+      m.beginElement();
+      setTimeout(() => d.remove(), 1800);
+    });
+
+    // Output pulse
+    setTimeout(() => {
+      const op = document.createElementNS(NS,'circle');
+      op.setAttribute('r',2);
+      op.setAttribute('fill','var(--pos)');
+      op.style.filter = 'drop-shadow(0 0 4px rgba(110,231,197,0.8))';
+      zsvg.appendChild(op);
+      const om = document.createElementNS(NS,'animateMotion');
+      om.setAttribute('dur','600ms');
+      om.setAttribute('path',`M${cx+R+5},${cy} L${W-90},${cy}`);
+      op.appendChild(om);
+      om.beginElement();
+      setTimeout(()=>op.remove(),600);
+    }, 1700);
+  }
+
+  fireZoom();
+  setInterval(fireZoom, 3500);
+}
+
+// Wait for visibility then build
+const observer = new IntersectionObserver(entries => {
+  entries.forEach(e => {
+    if(e.isIntersecting && !e.target.dataset.built){
+      e.target.dataset.built = '1';
+      buildZoomNeuron();
+    }
+  });
+});
+observer.observe(document.querySelector('.zoom'));
+
+// ============================================================
+// SCROLL REVEAL
+// ============================================================
+const revealObserver = new IntersectionObserver(entries => {
+  entries.forEach(e => {
+    if(e.isIntersecting){
+      e.target.classList.add('in');
+      revealObserver.unobserve(e.target);
+    }
+  });
+}, {threshold: 0.12});
+document.querySelectorAll('.reveal').forEach(el => revealObserver.observe(el));
+
+// ============================================================
+// INITIAL STATE — auto-run on load
+// ============================================================
+window.addEventListener('load', () => {
+  // Default to upper-right
+  currentX1 = 0.7; currentX2 = 0.7;
+  document.getElementById('x1Val').textContent = '0.70';
+  document.getElementById('x2Val').textContent = '0.70';
+  sizeCanvas();
+  setTimeout(() => playForwardPass(), 600);
+});
+</script>
+
+</body>
+</html>
